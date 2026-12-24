@@ -395,3 +395,44 @@ async def test_buttons_only_allowed_buttons(
     )
 
     assert all(not entry.entity_id.startswith("button.") for entry in entries)
+
+
+async def test_buttons_removed_when_permission_revoked(
+    hass: HomeAssistant,
+    mock_proxmox_client: MagicMock,
+    mock_config_entry: MockConfigEntry,
+    entity_registry: er.EntityRegistry,
+) -> None:
+    """Test buttons the credential lost the privilege for leave the registry."""
+    await setup_integration(hass, mock_config_entry)
+
+    def _button_entity_ids() -> set[str]:
+        return {
+            entry.entity_id
+            for entry in er.async_entries_for_config_entry(
+                entity_registry, mock_config_entry.entry_id
+            )
+            if entry.domain == BUTTON_DOMAIN
+        }
+
+    assert _button_entity_ids()
+    entity_count = len(
+        er.async_entries_for_config_entry(entity_registry, mock_config_entry.entry_id)
+    )
+
+    await hass.config_entries.async_unload(mock_config_entry.entry_id)
+    await hass.async_block_till_done()
+
+    mock_proxmox_client.access.permissions.return_value = (
+        PVEPermissions.from_api_response(AUDIT_PERMISSIONS)
+    )
+    removed = _button_entity_ids()
+
+    await hass.config_entries.async_setup(mock_config_entry.entry_id)
+    await hass.async_block_till_done()
+
+    assert not _button_entity_ids()
+    # Only the buttons went, every other entity stays
+    assert len(
+        er.async_entries_for_config_entry(entity_registry, mock_config_entry.entry_id)
+    ) == entity_count - len(removed)

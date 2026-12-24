@@ -15,13 +15,15 @@ from aioproxmox.exceptions import (
 from aioproxmox.model.pve import ContainerResource, QemuResource
 
 from homeassistant.components.button import (
+    DOMAIN as BUTTON_DOMAIN,
     ButtonDeviceClass,
     ButtonEntity,
     ButtonEntityDescription,
 )
 from homeassistant.const import EntityCategory
-from homeassistant.core import HomeAssistant
+from homeassistant.core import HomeAssistant, callback
 from homeassistant.exceptions import HomeAssistantError
+from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 from homeassistant.util import dt as dt_util
 
@@ -237,48 +239,79 @@ async def async_setup_entry(
 ) -> None:
     """Set up ProxmoxVE buttons."""
     status_coordinator = entry.runtime_data.status
+    entity_registry = er.async_get(hass)
+    entry_id = entry.entry_id
+
+    @callback
+    def _async_remove_denied_button(device_id: str | int, key: str) -> None:
+        """Remove a button the credential is not allowed to use.
+
+        A button that is not created keeps its registry entry, which shows as a
+        stale unavailable entity after the privilege was revoked.
+        """
+        if entity_id := entity_registry.async_get_entity_id(
+            BUTTON_DOMAIN, DOMAIN, f"{entry_id}_{device_id}_{key}"
+        ):
+            entity_registry.async_remove(entity_id)
 
     def _async_add_new_nodes(nodes: list[ProxmoxNodeData]) -> None:
         """Add new node buttons."""
-        async_add_entities(
-            ProxmoxNodeButtonEntity(status_coordinator, entity_description, node)
-            for node in nodes
-            for entity_description in NODE_BUTTONS
-            if status_coordinator.permissions.has_permission(
-                f"/{entity_description.permission_target}/{node.node.node}",
-                entity_description.permission,
-            )
-        )
+        entities: list[ProxmoxNodeButtonEntity] = []
+        for node in nodes:
+            for entity_description in NODE_BUTTONS:
+                if status_coordinator.permissions.has_permission(
+                    f"/{entity_description.permission_target}/{node.node.node}",
+                    entity_description.permission,
+                ):
+                    entities.append(
+                        ProxmoxNodeButtonEntity(
+                            status_coordinator, entity_description, node
+                        )
+                    )
+                else:
+                    _async_remove_denied_button(node.node.id, entity_description.key)
+        async_add_entities(entities)
 
     def _async_add_new_vms(
         vms: list[tuple[ProxmoxNodeData, QemuResource]],
     ) -> None:
         """Add new VM buttons."""
-        async_add_entities(
-            ProxmoxVMButtonEntity(status_coordinator, entity_description, vm, node_data)
-            for (node_data, vm) in vms
-            for entity_description in VM_BUTTONS
-            if status_coordinator.permissions.has_vm_permission(
-                vm.vmid,
-                entity_description.permission,
-            )
-        )
+        entities: list[ProxmoxVMButtonEntity] = []
+        for node_data, vm in vms:
+            for entity_description in VM_BUTTONS:
+                if status_coordinator.permissions.has_vm_permission(
+                    vm.vmid, entity_description.permission
+                ):
+                    entities.append(
+                        ProxmoxVMButtonEntity(
+                            status_coordinator, entity_description, vm, node_data
+                        )
+                    )
+                else:
+                    _async_remove_denied_button(vm.vmid, entity_description.key)
+        async_add_entities(entities)
 
     def _async_add_new_containers(
         containers: list[tuple[ProxmoxNodeData, ContainerResource]],
     ) -> None:
         """Add new container buttons."""
-        async_add_entities(
-            ProxmoxContainerButtonEntity(
-                status_coordinator, entity_description, container, node_data
-            )
-            for (node_data, container) in containers
-            for entity_description in CONTAINER_BUTTONS
-            if status_coordinator.permissions.has_vm_permission(
-                container.vmid,
-                entity_description.permission,
-            )
-        )
+        entities: list[ProxmoxContainerButtonEntity] = []
+        for node_data, container in containers:
+            for entity_description in CONTAINER_BUTTONS:
+                if status_coordinator.permissions.has_vm_permission(
+                    container.vmid, entity_description.permission
+                ):
+                    entities.append(
+                        ProxmoxContainerButtonEntity(
+                            status_coordinator,
+                            entity_description,
+                            container,
+                            node_data,
+                        )
+                    )
+                else:
+                    _async_remove_denied_button(container.vmid, entity_description.key)
+        async_add_entities(entities)
 
     status_coordinator.new_nodes_callbacks.append(_async_add_new_nodes)
     status_coordinator.new_vms_callbacks.append(_async_add_new_vms)
